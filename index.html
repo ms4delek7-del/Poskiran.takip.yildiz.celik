@@ -374,9 +374,17 @@
     })();
 
     // Mobil veri <-> Wi-Fi arası farklı cihazlarda (telefon, tablet, PC) kesin çalışan deterministik bulut katmanı
+    function normalizeRoomCode(roomCode) {
+      return String(roomCode || 'POSKIRAN-ANA')
+        .trim()
+        .toUpperCase()
+        .replace(/İ/g, 'I').replace(/Ş/g, 'S').replace(/Ğ/g, 'G')
+        .replace(/Ü/g, 'U').replace(/Ö/g, 'O').replace(/Ç/g, 'C')
+        .replace(/[^A-Z0-9_-]/g, '') || 'POSKIRAN-ANA';
+    }
+
     function getRoomSlotName(roomCode) {
-      const clean = (roomCode || 'POSKIRAN-ANA').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '') || 'POSKIRAN-ANA';
-      return `${clean}_prod`;
+      return `${normalizeRoomCode(roomCode)}_prod`;
     }
 
     function getNtfyTopic(slotName) {
@@ -395,15 +403,22 @@
       const topic = getNtfyTopic(slotName);
       try {
         ntfyEventSource = new EventSource(`${CLOUD_NTFY_BASE}/${topic}/sse?since=all`);
-        ntfyEventSource.onmessage = (ev) => {
+        ntfyEventSource.onmessage = async (ev) => {
           try {
             const wrapper = JSON.parse(ev.data);
-            if (!wrapper || wrapper.event !== 'message' || !wrapper.message) return;
-            const data = JSON.parse(wrapper.message);
+            if (!wrapper || wrapper.event !== 'message') return;
+            let data = null;
+            if (wrapper.message && wrapper.message.trim().startsWith('{')) {
+              data = JSON.parse(wrapper.message);
+            } else if (wrapper.attachment && wrapper.attachment.url) {
+              const attRes = await fetch(wrapper.attachment.url, { cache: 'no-store' });
+              if (attRes.ok) data = await attRes.json();
+            }
             const remoteDepts = data?.production || data?.departments;
-            const remoteTs = Number(data?.updatedAt) || 0;
-            if (remoteDepts && remoteTs > (Number(appState.updatedAt) || 0) && Date.now() - lastPushedAt > 1200) {
-              applyIncomingDepartments(remoteDepts, remoteTs, 'Bulut Senkron Aktif');
+            const remoteHash = computeSimpleHash(remoteDepts);
+            if (remoteDepts && remoteHash && remoteHash !== lastSeenProdHash && Date.now() - lastPushedAt > 1200) {
+              lastSeenProdHash = remoteHash;
+              applyIncomingDepartments(remoteDepts, Math.max(Number(data?.updatedAt) || 0, Date.now()), 'Bulut Senkron Aktif');
             }
           } catch (e) {}
         };
@@ -418,21 +433,20 @@
         if (!document.hidden) {
           pullFromRestCloud(appState.roomCode, false);
         }
-      }, 2500);
+      }, 8000);
     }
 
     function getSavedRoomCode() {
       try {
         const saved = localStorage.getItem(ROOM_PREF_KEY);
-        return (saved || 'POSKIRAN-ANA').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '') || 'POSKIRAN-ANA';
+        return normalizeRoomCode(saved);
       } catch (e) {
         return 'POSKIRAN-ANA';
       }
     }
 
     function getProdStorageKey(roomCode) {
-      const clean = (roomCode || 'POSKIRAN-ANA').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '') || 'POSKIRAN-ANA';
-      return `${LOCAL_PROD_KEY_PREFIX}${clean}_prod`;
+      return `${LOCAL_PROD_KEY_PREFIX}${normalizeRoomCode(roomCode)}_prod`;
     }
 
     function createDefaultState(roomCode = 'POSKIRAN-ANA') {
@@ -556,8 +570,8 @@
         const pubRes = await fetch(`${CLOUD_NTFY_BASE}/${topic}`, {
           method: 'POST',
           headers: {
-            'Title': slotName,
-            'Content-Type': 'text/plain;charset=UTF-8'
+            'Content-Type': 'text/plain;charset=UTF-8',
+            'Cache': 'yes'
           },
           body: serialized
         });
@@ -566,11 +580,13 @@
 
       // 2. Yedek: Deterministik Key-Value Bulut Depolama
       try {
-        if (serialized.length < 1800) {
-          const kvUrl = `${CLOUD_KV_BASE}/UpdateValue/${CLOUD_KV_APP_KEY}/${encodeURIComponent(slotName)}/${encodeURIComponent(serialized)}`;
-          const res = await fetch(kvUrl, { method: 'POST', cache: 'no-store' });
-          if (res.ok) okAny = true;
-        }
+        const kvUrl = `${CLOUD_KV_BASE}/UpdateValue/${CLOUD_KV_APP_KEY}/${encodeURIComponent(slotName)}`;
+        const res = await fetch(kvUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+          body: serialized
+        });
+        if (res.ok) okAny = true;
       } catch (e) {}
 
       return okAny;
@@ -584,10 +600,10 @@
       const slotName = getRoomSlotName(roomCode);
       let latestRemote = null;
 
-      // 1. Ntfy kalıcı mesaj kanalından en son yayını oku
+      // 1. Ntfy kalıcı mesaj kanalından en son yayını oku (since=all + 24 saat)
       try {
         const topic = getNtfyTopic(slotName);
-        const ntfyRes = await fetch(`${CLOUD_NTFY_BASE}/${topic}/json?poll=1&since=all`, {
+        const ntfyRes = await fetch(`${CLOUD_NTFY_BASE}/${topic}/json?poll=1&since=24h`, {
           method: 'GET',
           cache: 'no-store'
         });
@@ -769,6 +785,8 @@
     window.forceSyncNow = async () => {
       const icon = document.getElementById('syncSpinIcon');
       if (icon) icon.classList.add('animate-spin');
+      lastSeenProdHash = '';
+      lastPushedAt = 0;
       await pushStateToCloud();
       await pullFromRestCloud(appState.roomCode, false);
       if (icon) setTimeout(() => icon.classList.remove('animate-spin'), 450);
@@ -1594,9 +1612,13 @@
     // --- 8. ODA KODU & YEDEKLEME / AKTARIM ---
     window.applyRoomCode = async () => {
       const input = document.getElementById('roomCodeInput');
-      const val = (input.value || 'POSKIRAN-ANA').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '') || 'POSKIRAN-ANA';
+      const val = normalizeRoomCode(input.value);
       input.value = val;
       try { localStorage.setItem(ROOM_PREF_KEY, val); } catch (e) {}
+
+      // Yeni oda koduna geçerken eski hash ve zaman damgalarını sıfırla ki buluttan güncel veri kesin gelsin
+      lastSeenProdHash = '';
+      lastPushedAt = 0;
 
       const localCached = loadLocalState(val);
       if (localCached) {
