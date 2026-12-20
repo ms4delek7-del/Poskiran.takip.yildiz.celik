@@ -410,98 +410,6 @@
       } catch (e) {}
     }
 
-    async function pushToRestCloud(payload) {
-      const slotName = getRoomSlotName(payload.roomCode);
-      const serialized = JSON.stringify(payload);
-      let okAny = false;
-
-      try {
-        const kvUrl = `${CLOUD_KV_BASE}/UpdateValue/${CLOUD_KV_APP_KEY}/${encodeURIComponent(slotName)}/${encodeURIComponent(serialized)}`;
-        const res = await fetch(kvUrl, { method: 'POST', cache: 'no-store' });
-        if (res.ok) okAny = true;
-      } catch (e) {}
-
-      try {
-        const topic = getNtfyTopic(slotName);
-        const pubRes = await fetch(`${CLOUD_NTFY_BASE}/${topic}`, {
-          method: 'POST',
-          headers: { 'Title': slotName },
-          body: serialized
-        });
-        if (pubRes.ok) okAny = true;
-      } catch (e) {}
-
-      return okAny;
-    }
-
-    async function pullFromRestCloud(roomCode, pushIfEmpty = false) {
-      if (!navigator.onLine) {
-        updateSyncUI('offline', 'Çevrimdışı (Yerel Önbellek)');
-        return false;
-      }
-      const slotName = getRoomSlotName(roomCode);
-      let latestRemote = null;
-
-      try {
-        const kvRes = await fetch(`${CLOUD_KV_BASE}/GetValue/${CLOUD_KV_APP_KEY}/${encodeURIComponent(slotName)}?t=${Date.now()}`, {
-          method: 'GET',
-          cache: 'no-store'
-        });
-        if (kvRes.ok) {
-          let rawText = await kvRes.text();
-          if (rawText) {
-            let parsed = JSON.parse(rawText);
-            if (typeof parsed === 'string') parsed = JSON.parse(parsed);
-            if (parsed && (parsed.production || parsed.departments)) {
-              latestRemote = parsed;
-            }
-          }
-        }
-      } catch (e) {}
-
-      try {
-        const topic = getNtfyTopic(slotName);
-        const ntfyRes = await fetch(`${CLOUD_NTFY_BASE}/${topic}/json?poll=1&since=all`, {
-          method: 'GET',
-          cache: 'no-store'
-        });
-        if (ntfyRes.ok) {
-          const lines = (await ntfyRes.text()).trim().split('\n');
-          for (let i = lines.length - 1; i >= 0; i--) {
-            if (!lines[i]) continue;
-            try {
-              const ev = JSON.parse(lines[i]);
-              if (ev.event === 'message' && ev.message) {
-                const msgData = JSON.parse(ev.message);
-                if (msgData && (msgData.production || msgData.departments)) {
-                  if (!latestRemote || (Number(msgData.updatedAt) || 0) > (Number(latestRemote.updatedAt) || 0)) {
-                    latestRemote = msgData;
-                  }
-                  break;
-                }
-              }
-            } catch (err) {}
-          }
-        }
-      } catch (e) {}
-
-      if (latestRemote) {
-        const remoteDepts = latestRemote.production || latestRemote.departments;
-        const remoteTs = Number(latestRemote.updatedAt) || 0;
-        if (remoteDepts && remoteTs > (Number(appState.updatedAt) || 0) && Date.now() - lastPushedAt > 1200) {
-          applyIncomingDepartments(remoteDepts, remoteTs, 'Bulut Senkron Aktif');
-          return true;
-        }
-        updateSyncUI('online', `Bulut Senkron Aktif • Son Eşitleme: ${formatTimeNow()}`);
-        return true;
-      } else if (pushIfEmpty && (Number(appState.updatedAt) || 0) > 0) {
-        await pushStateToCloud();
-      }
-
-      updateSyncUI('online', `Bulut Senkron Aktif • Son Eşitleme: ${formatTimeNow()}`);
-      return true;
-    }
-
     function startRestCloudPolling(roomCode) {
       if (cloudPollInterval) clearInterval(cloudPollInterval);
       startRealtimePubSubStream(roomCode);
@@ -522,8 +430,8 @@
       }
     }
 
-    function getProdStorageKey(room) {
-      const clean = (room || 'POSKIRAN-ANA').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '') || 'POSKIRAN-ANA';
+    function getProdStorageKey(roomCode) {
+      const clean = (roomCode || 'POSKIRAN-ANA').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '') || 'POSKIRAN-ANA';
       return `${LOCAL_PROD_KEY_PREFIX}${clean}_prod`;
     }
 
@@ -532,26 +440,10 @@
         roomCode,
         updatedAt: 0,
         departments: {
-          KMR: [
-            { id: 'kmr-1', name: 'AHMET YILMAZ', operation: 'KEMER TAKMA', hourlyTarget: 0, manualTotalTarget: null, slots: [null, null, null, null, null, null, null, null, null] },
-            { id: 'kmr-2', name: 'MEHMET DEMİR', operation: 'KEMER UCU KAPAMA', hourlyTarget: 0, manualTotalTarget: null, slots: [null, null, null, null, null, null, null, null, null] },
-            { id: 'kmr-3', name: 'AYŞE KAYA', operation: 'KÖPRÜ ÇAKMA', hourlyTarget: 0, manualTotalTarget: null, slots: [null, null, null, null, null, null, null, null, null] }
-          ],
-          HZRLK: [
-            { id: 'hzr-1', name: 'FATMA ÇELİK', operation: 'ÖN CEP HAZIRLIK', hourlyTarget: 0, manualTotalTarget: null, slots: [null, null, null, null, null, null, null, null, null] },
-            { id: 'hzr-2', name: 'ZEYNEP ŞAHİN', operation: 'FERMUAR PATI', hourlyTarget: 0, manualTotalTarget: null, slots: [null, null, null, null, null, null, null, null, null] },
-            { id: 'hzr-3', name: 'MUSTAFA ÖZTÜRK', operation: 'ARKA CEP OVERLOK', hourlyTarget: 0, manualTotalTarget: null, slots: [null, null, null, null, null, null, null, null, null] }
-          ],
-          MNTJ: [
-            { id: 'mnt-1', name: 'ALİ CAN', operation: 'YAN ÇATMA', hourlyTarget: 0, manualTotalTarget: null, slots: [null, null, null, null, null, null, null, null, null] },
-            { id: 'mnt-2', name: 'ELİF YILDIZ', operation: 'AĞ BİRLEŞTİRME', hourlyTarget: 0, manualTotalTarget: null, slots: [null, null, null, null, null, null, null, null, null] },
-            { id: 'mnt-3', name: 'HASAN ARSLAN', operation: 'PAÇA BASKI', hourlyTarget: 0, manualTotalTarget: null, slots: [null, null, null, null, null, null, null, null, null] }
-          ],
-          UKP: [
-            { id: 'ukp-1', name: 'MERYEM DOĞAN', operation: 'ARA / SON ÜTÜ', hourlyTarget: 0, manualTotalTarget: null, slots: [null, null, null, null, null, null, null, null, null] },
-            { id: 'ukp-2', name: 'HÜSEYİN KURT', operation: 'KALİTE KONTROL', hourlyTarget: 0, manualTotalTarget: null, slots: [null, null, null, null, null, null, null, null, null] },
-            { id: 'ukp-3', name: 'EMİNE AYDIN', operation: 'ETİKET & PAKET', hourlyTarget: 0, manualTotalTarget: null, slots: [null, null, null, null, null, null, null, null, null] }
-          ]
+          KMR: [],
+          HZRLK: [],
+          MNTJ: [],
+          UKP: []
         }
       };
     }
@@ -561,11 +453,11 @@
         const raw = localStorage.getItem(getProdStorageKey(roomCode));
         if (!raw) return null;
         const parsed = JSON.parse(raw);
-        if (!parsed || !parsed.departments) return null;
+        const depts = parsed?.production || parsed?.departments || {};
         return {
           roomCode,
-          updatedAt: Number(parsed.updatedAt) || 0,
-          departments: normalizeDepartments(parsed.departments)
+          updatedAt: Number(parsed?.updatedAt) || 0,
+          departments: normalizeDepartments(depts)
         };
       } catch (e) {
         return null;
@@ -577,13 +469,12 @@
         localStorage.setItem(getProdStorageKey(appState.roomCode), JSON.stringify({
           roomCode: appState.roomCode,
           updatedAt: appState.updatedAt,
-          production: appState.departments,
-          departments: appState.departments
+          production: appState.departments
         }));
       } catch (e) {}
     }
 
-    // --- 2. UYGULAMA DURUMU (STATE) ---
+    const appId = typeof __app_id !== 'undefined' ? __app_id : 'poskiran-konfeksiyon-prod';
     const initialRoom = getSavedRoomCode();
     let appState = loadLocalState(initialRoom) || createDefaultState(initialRoom);
     let activeDept = 'KMR';
@@ -598,16 +489,14 @@
     let lastPushedAt = 0;
     let broadcastChannel = null;
 
-    const appId = typeof __app_id !== 'undefined' ? __app_id : 'poskiran-konfeksiyon-prod';
-
     function getFirestoreProdDocRef(roomCode) {
       const clean = (roomCode || 'POSKIRAN-ANA').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '') || 'POSKIRAN-ANA';
       return doc(db, 'artifacts', appId, 'public', 'data', `room_${clean}_prod`, 'state');
     }
 
-    function applyIncomingDepartments(rawDepts, remoteTs, sourceLabel = 'Bulut Senkron Aktif') {
+    function applyIncomingDepartments(remoteDepts, remoteTs, sourceLabel = 'Bulut Senkron Aktif') {
       isRemoteUpdate = true;
-      appState.departments = normalizeDepartments(rawDepts);
+      appState.departments = normalizeDepartments(remoteDepts || {});
       appState.updatedAt = Number(remoteTs) || Date.now();
       saveLocalState();
       renderAll();
@@ -623,10 +512,8 @@
         const msg = event.data;
         if (!msg || msg.type !== 'PROD_UPDATE') return;
         if (msg.roomCode !== appState.roomCode) return;
-        const ts = Number(msg.updatedAt) || 0;
-        if (ts > (Number(appState.updatedAt) || 0) && msg.departments) {
-          applyIncomingDepartments(msg.departments, ts, 'Sekme Senkron Aktif');
-        }
+        if ((Number(msg.updatedAt) || 0) <= (Number(appState.updatedAt) || 0)) return;
+        applyIncomingDepartments(msg.departments || msg.production, msg.updatedAt, 'Sekme Senkron Aktif');
       };
     }
 
@@ -635,10 +522,135 @@
         try {
           const parsed = JSON.parse(e.newValue);
           const ts = Number(parsed.updatedAt) || 0;
-          if (ts > (Number(appState.updatedAt) || 0) && (parsed.departments || parsed.production)) {
-            applyIncomingDepartments(parsed.departments || parsed.production, ts, 'Yerel Senkron Aktif');
+          const depts = parsed.production || parsed.departments;
+          if (depts && ts > (Number(appState.updatedAt) || 0)) {
+            applyIncomingDepartments(depts, ts, 'Yerel Senkron Aktif');
           }
         } catch (err) {}
+      }
+    });
+
+    let lastSeenProdHash = '';
+
+    function computeSimpleHash(obj) {
+      try {
+        const s = JSON.stringify(obj);
+        let h = 0;
+        for (let i = 0; i < s.length; i++) {
+          h = ((h << 5) - h + s.charCodeAt(i)) | 0;
+        }
+        return String(h);
+      } catch (e) {
+        return '';
+      }
+    }
+
+    async function pushToRestCloud(payload) {
+      const slotName = getRoomSlotName(payload.roomCode);
+      const serialized = JSON.stringify(payload);
+      let okAny = false;
+
+      // 1. Gerçek Zamanlı Bulut Yayın Kanalı (POST body ile URL sınırına takılmaz)
+      try {
+        const topic = getNtfyTopic(slotName);
+        const pubRes = await fetch(`${CLOUD_NTFY_BASE}/${topic}`, {
+          method: 'POST',
+          headers: {
+            'Title': slotName,
+            'Content-Type': 'text/plain;charset=UTF-8'
+          },
+          body: serialized
+        });
+        if (pubRes.ok) okAny = true;
+      } catch (e) {}
+
+      // 2. Yedek: Deterministik Key-Value Bulut Depolama
+      try {
+        if (serialized.length < 1800) {
+          const kvUrl = `${CLOUD_KV_BASE}/UpdateValue/${CLOUD_KV_APP_KEY}/${encodeURIComponent(slotName)}/${encodeURIComponent(serialized)}`;
+          const res = await fetch(kvUrl, { method: 'POST', cache: 'no-store' });
+          if (res.ok) okAny = true;
+        }
+      } catch (e) {}
+
+      return okAny;
+    }
+
+    async function pullFromRestCloud(roomCode, pushIfEmpty = false) {
+      if (!navigator.onLine) {
+        updateSyncUI('offline', 'Çevrimdışı (Yerel Önbellek)');
+        return false;
+      }
+      const slotName = getRoomSlotName(roomCode);
+      let latestRemote = null;
+
+      // 1. Ntfy kalıcı mesaj kanalından en son yayını oku
+      try {
+        const topic = getNtfyTopic(slotName);
+        const ntfyRes = await fetch(`${CLOUD_NTFY_BASE}/${topic}/json?poll=1&since=all`, {
+          method: 'GET',
+          cache: 'no-store'
+        });
+        if (ntfyRes.ok) {
+          const lines = (await ntfyRes.text()).trim().split('\n');
+          for (let i = lines.length - 1; i >= 0; i--) {
+            if (!lines[i]) continue;
+            try {
+              const ev = JSON.parse(lines[i]);
+              if (ev.event === 'message' && ev.message) {
+                const msgData = JSON.parse(ev.message);
+                if (msgData && (msgData.production || msgData.departments)) {
+                  latestRemote = msgData;
+                  break;
+                }
+              }
+            } catch (err) {}
+          }
+        }
+      } catch (e) {}
+
+      // 2. Yedek: KeyValue bulut deposundan oku
+      if (!latestRemote) {
+        try {
+          const kvRes = await fetch(`${CLOUD_KV_BASE}/GetValue/${CLOUD_KV_APP_KEY}/${encodeURIComponent(slotName)}?t=${Date.now()}`, {
+            method: 'GET',
+            cache: 'no-store'
+          });
+          if (kvRes.ok) {
+            let rawText = await kvRes.text();
+            if (rawText) {
+              let parsed = JSON.parse(rawText);
+              if (typeof parsed === 'string') parsed = JSON.parse(parsed);
+              if (parsed && (parsed.production || parsed.departments)) {
+                latestRemote = parsed;
+              }
+            }
+          }
+        } catch (e) {}
+      }
+
+      if (latestRemote) {
+        const remoteDepts = latestRemote.production || latestRemote.departments;
+        const remoteTs = Number(latestRemote.updatedAt) || 0;
+        const remoteHash = computeSimpleHash(remoteDepts);
+        if (remoteDepts && remoteHash && remoteHash !== lastSeenProdHash && Date.now() - lastPushedAt > 1500) {
+          lastSeenProdHash = remoteHash;
+          applyIncomingDepartments(remoteDepts, Math.max(remoteTs, Date.now()), 'Bulut Senkron Aktif');
+          return true;
+        }
+        updateSyncUI('online', `Bulut Senkron Aktif • Son Eşitleme: ${formatTimeNow()}`);
+        return true;
+      } else if (pushIfEmpty && (Number(appState.updatedAt) || 0) > 0) {
+        await pushStateToCloud();
+      }
+
+      updateSyncUI('online', `Bulut Senkron Aktif • Son Eşitleme: ${formatTimeNow()}`);
+      return true;
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) {
+        pullFromRestCloud(appState.roomCode, false);
       }
     });
 
