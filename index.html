@@ -398,31 +398,7 @@
         try { ntfyEventSource.close(); } catch (e) {}
         ntfyEventSource = null;
       }
-      if (typeof EventSource === 'undefined') return;
-      const slotName = getRoomSlotName(roomCode);
-      const topic = getNtfyTopic(slotName);
-      try {
-        ntfyEventSource = new EventSource(`${CLOUD_NTFY_BASE}/${topic}/sse?since=all`);
-        ntfyEventSource.onmessage = async (ev) => {
-          try {
-            const wrapper = JSON.parse(ev.data);
-            if (!wrapper || wrapper.event !== 'message') return;
-            let data = null;
-            if (wrapper.message && wrapper.message.trim().startsWith('{')) {
-              data = JSON.parse(wrapper.message);
-            } else if (wrapper.attachment && wrapper.attachment.url) {
-              const attRes = await fetch(wrapper.attachment.url, { cache: 'no-store' });
-              if (attRes.ok) data = await attRes.json();
-            }
-            const remoteDepts = data?.production || data?.departments;
-            const remoteHash = computeSimpleHash(remoteDepts);
-            if (remoteDepts && remoteHash && remoteHash !== lastSeenProdHash && Date.now() - lastPushedAt > 1200) {
-              lastSeenProdHash = remoteHash;
-              applyIncomingDepartments(remoteDepts, Math.max(Number(data?.updatedAt) || 0, Date.now()), 'Bulut Senkron Aktif');
-            }
-          } catch (e) {}
-        };
-      } catch (e) {}
+      // Farklı ağlarda (4G/5G/Wi-Fi) rate-limit ve kopmaları önlemek için kararlı polling kullanılır.
     }
 
     function startRestCloudPolling(roomCode) {
@@ -433,7 +409,7 @@
         if (!document.hidden) {
           pullFromRestCloud(appState.roomCode, false);
         }
-      }, 8000);
+      }, 6000);
     }
 
     function getSavedRoomCode() {
@@ -596,12 +572,12 @@
       const slotName = getRoomSlotName(roomCode);
       let latestRemote = null;
 
-      // 1. Ntfy kalıcı mesaj kanalından en son yayını oku (since=all)
+      // 1. Ntfy kalıcı mesaj kanalından en son yayını oku (since=12h)
       try {
         const topic = getNtfyTopic(slotName);
         const ctrl = new AbortController();
-        const tId = setTimeout(() => ctrl.abort(), 6000);
-        const ntfyRes = await fetch(`${CLOUD_NTFY_BASE}/${topic}/json?poll=1&since=all`, {
+        const tId = setTimeout(() => ctrl.abort(), 7000);
+        const ntfyRes = await fetch(`${CLOUD_NTFY_BASE}/${topic}/json?poll=1&since=12h&_=${Date.now()}`, {
           method: 'GET',
           cache: 'no-store',
           signal: ctrl.signal
